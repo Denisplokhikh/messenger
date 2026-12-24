@@ -22,6 +22,8 @@ class ChatCreateGroup(BaseModel):
 class ChatParticipantResponse(BaseModel):
     user_id: uuid.UUID = Field(validation_alias=AliasPath("user", "uuid"))
     joined_at: datetime.datetime
+    last_read_message_id: int | None = None
+    last_read_at: datetime.datetime | None = None
     user: UserPublicResponse
 
     model_config = ConfigDict(from_attributes=True)

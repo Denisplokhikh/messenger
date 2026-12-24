@@ -74,7 +74,6 @@ class MessageResponse(BaseModel):
     # Берутся из связей chat и sender, поэтому их нужно загружать вместе с сообщением
     chat_id: uuid.UUID = Field(validation_alias=AliasPath("chat", "uuid"))
     sender_id: uuid.UUID = Field(validation_alias=AliasPath("sender", "uuid"))
-    is_read: bool
     created_at: datetime.datetime
     # Не None — сообщение правили; клиент рисует пометку «изм.»
     edited_at: datetime.datetime | None = None

@@ -1,13 +1,4 @@
-# Продакшн-конфигурация (Coolify или любой сервер за reverse proxy).
-# Отличия от docker-compose.yml (dev):
-#   - код запечён в образ: без --reload и без монтирования ./app
-#   - наружу не открыт ни один порт: HTTPS и WebSocket проксирует Coolify (Traefik)
-#   - нет adminer
-#   - секреты только из переменных окружения, без дефолтов: забыл переменную — деплой упадёт сразу.
-#     Только ${VAR:?} без текста: ${VAR:?сообщение} Coolify подставляет как значение переменной
-#
-# В Coolify: Build Pack = Docker Compose, файл /docker-compose.prod.yml,
-# домен задаётся у сервиса backend с портом: https://chat.example.com:8000
+
 
 services:
   db:
@@ -30,7 +21,7 @@ services:
       start_period: 10s
 
   backend:
-    build: .
+    build: ./backend
     restart: unless-stopped
     environment:
       PROJECT_NAME: ${PROJECT_NAME:-FastAPI Messenger}
@@ -51,13 +42,23 @@ services:
       - "8000"
     volumes:
       # Аватарки переживают пересборку и редеплой
-      - media_data:/app/media
+      - media_data:/backend/media
       # Вложения из чатов: отдельно от media, потому что media раздаётся публично
-      - attachments_data:/app/attachments
+      - attachments_data:/backend/attachments
     # healthcheck задан в Dockerfile (HEALTHCHECK)
     depends_on:
       db:
         condition: service_healthy
+    
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    expose:
+      - "80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
 
 volumes:
   postgres_data:

@@ -25,7 +25,7 @@ services:
       start_period: 10s
 
   backend:
-    build: .
+    build: ./backend
     container_name: messenger_backend
     restart: unless-stopped
     env_file:
@@ -38,22 +38,30 @@ services:
     command: >
       uvicorn app.main:app --host 0.0.0.0 --port 8000
       --proxy-headers --forwarded-allow-ips *
-      --reload --reload-dir /app/app
+      --reload --reload-dir /backend/app
     volumes:
-      - ./app:/app/app
-      - ./alembic:/app/alembic
-      - ./alembic.ini:/app/alembic.ini
-      # Собранный фронтенд (cd frontend && npm run build) — чтобы правки UI
-      # появлялись без пересборки образа
-      - ./frontend/dist:/app/frontend/dist:ro
+      - ./backend/app:/backend/app
+      - ./backend/alembic:/backend/alembic
+      - ./backend/alembic.ini:/backend/alembic.ini
+
       # Аватарки и прочие загрузки переживают пересборку контейнера
-      - media_data:/app/media
+      - media_data:/backend/media
       # Вложения из чатов: отдельно от media, потому что media раздаётся публично
-      - attachments_data:/app/attachments
+      - attachments_data:/backend/attachments
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
       db:
+        condition: service_healthy
+
+  frontend:
+    build: ./frontend
+    container_name: messenger_frontend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:80"
+    depends_on:
+      backend:
         condition: service_healthy
 
   adminer:

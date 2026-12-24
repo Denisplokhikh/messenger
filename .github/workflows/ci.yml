@@ -1,6 +1,6 @@
 name: CI
 
-# Только проверки: тесты, фронтенд, сборка образа. Деплой не запускается — его делают вручную в Coolify.
+# CI запускает тесты, проверяет фронтенд и собирает оба образа. Деплой выполняют вручную в Coolify.
 # Push в другие ветки не запускает CI отдельно — он и так прогонится на PR
 on:
   push:
@@ -10,6 +10,9 @@ on:
 jobs:
   tests:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
     # Страховка на случай зависания вне тестов (сбор/плагины): job не будет висеть до лимита GitHub
     timeout-minutes: 15
 
@@ -51,9 +54,8 @@ jobs:
           version: "0.13.1"
           enable-cache: true
 
-      # --frozen: упадёт, если uv.lock не совпадает с pyproject.toml (забыли uv lock)
       - name: Install dependencies
-        run: uv sync --frozen
+        run: uv sync --locked
 
       # Таблицы создаются миграциями, без этого шага тестам негде хранить данные
       - name: Apply migrations
@@ -86,9 +88,11 @@ jobs:
       - name: Build
         run: npm run build
 
-  # Проверяем, что образ собирается, до того как его начнёт собирать Coolify
   docker:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [backend, frontend]
 
     steps:
       - uses: actions/checkout@v4
@@ -98,7 +102,7 @@ jobs:
       - name: Build image
         uses: docker/build-push-action@v6
         with:
-          context: .
+          context: ./${{ matrix.service }}
           push: false
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,scope=${{ matrix.service }},mode=max

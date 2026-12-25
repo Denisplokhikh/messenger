@@ -49,6 +49,12 @@ async def lifespan(app: FastAPI):
         await cleanup_task
     # Cleanup database engine connections on shutdown
     await engine.dispose()
+    # Запуск приложения
+    cleanup_task = asyncio.create_task(run_cleanup_loop())
+
+    yield
+    # Остановка приложения
+    cleanup_task.cancel()
 
 
 app = FastAPI(
@@ -132,3 +138,4 @@ async def serve_spa(full_path: str):
         )
     # index.html не кешируем, чтобы после деплоя браузер сразу получил ссылки на новые ассеты
     return FileResponse(index_file, headers={"Cache-Control": "no-cache"})
+

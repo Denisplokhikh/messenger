@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     POSTGRES_PASSWORD: str = "postgres"
     POSTGRES_DB: str = "messenger_db"
 
+    REDIS_URL: str = "redis://127.0.0.1:6379/0"
+
     # Тесты используют один движок сразу в нескольких event loop'ах (pytest-asyncio и
     # поток TestClient), а пул соединений между loop'ами шарить нельзя — см. app/database.py
     TESTING: bool = False

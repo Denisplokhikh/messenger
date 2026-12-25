@@ -16,6 +16,7 @@ from app.models.chat_participant import ChatParticipant
 from app.models.user import User
 from app.schemas.ws import WSPresenceEvent
 from app.services.connection_manager import manager
+from app.services import event_bus
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +55,7 @@ async def _broadcast(user: User, is_online: bool, last_seen_at: datetime.datetim
         event = WSPresenceEvent(
             user_id=user.uuid, is_online=is_online, last_seen_at=last_seen_at
         )
-        await manager.broadcast_to_users(
+        await event_bus.broadcast(
             event.model_dump(mode="json"), await _chat_mates(user.id)
         )
     except Exception:

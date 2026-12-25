@@ -82,7 +82,9 @@ docker compose up -d --build
 
 ### 3. Продакшн (Coolify) и CI/CD
 
-Прод описан в `docker-compose.prod.yml`: `db` + `backend`, порты наружу не открыты, HTTPS и WebSocket проксирует Coolify.
+Прод описан в `docker-compose.prod.yml`: `db`, `redis`, `backend`, `frontend`. Порты наружу не открыты, HTTPS и WebSocket проксирует Coolify.
+
+Контейнер backend применяет миграции один раз до запуска Uvicorn. По умолчанию работают два воркера. Чтобы вернуться к одному, задайте `WEB_CONCURRENCY=1` в Coolify и повторите деплой. Redis Pub/Sub передаёт события между воркерами. Каждый воркер видит только свои подключения, поэтому онлайн-статус при нескольких вкладках может быть неточным. При недоступности Redis локальная рассылка доходит только до клиентов текущего воркера.
 
 Настройка ресурса в Coolify:
 1. New Resource → репозиторий → Build Pack **Docker Compose**, файл `/docker-compose.prod.yml`.

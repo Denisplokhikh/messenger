@@ -16,8 +16,8 @@ from app.models.chat_participant import ChatParticipant
 from app.models.message import Message
 from app.models.user import User
 from app.services.attachment_storage import delete_many
-from app.services.connection_manager import manager
 
+from app.services import event_bus
 from app.schemas.attachment import AttachmentResponse
 from app.schemas.message import MessageReplyPreview
 from app.schemas.ws import (
@@ -231,7 +231,7 @@ class MessageService:
                 reply_to=self._reply_preview(message),
             )
         )
-        await manager.broadcast_to_users(event.model_dump(mode="json"), recipient_uuids)
+        await event_bus.broadcast(event.model_dump(mode="json"), recipient_uuids)
         return message
 
     async def edit_message(
@@ -260,7 +260,7 @@ class MessageService:
             content=message.content,
             edited_at=message.edited_at,
         )
-        await manager.broadcast_to_users(
+        await event_bus.broadcast(
             event.model_dump(mode="json"),
             [u for u in await self._participant_uuids(chat.id) if u != user.uuid],
         )
@@ -299,7 +299,7 @@ class MessageService:
         event = WSMessageDeletedEvent(
             message_id=message.id, chat_id=chat_uuid, deleted_at=deleted_at
         )
-        await manager.broadcast_to_users(
+        await event_bus.broadcast(
             event.model_dump(mode="json"),
             [u for u in await self._participant_uuids(chat.id) if u != user.uuid],
         )
@@ -309,7 +309,7 @@ class MessageService:
         chat = await self._get_chat_for_participant(chat_uuid, user.id)
         recipient_uuids = [u for u in await self._participant_uuids(chat.id) if u != user.uuid]
         event = WSTypingEvent(chat_id=chat_uuid, user_id=user.uuid, username=user.username)
-        await manager.broadcast_to_users(event.model_dump(mode="json"), recipient_uuids)
+        await event_bus.broadcast(event.model_dump(mode="json"), recipient_uuids)
 
 
 async def get_message_service(

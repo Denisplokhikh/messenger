@@ -1,12 +1,10 @@
 import datetime
 from sqlalchemy import (
     BigInteger,
-    Boolean,
     DateTime,
     ForeignKey,
     Index,
     func,
-    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database import Base
@@ -33,9 +31,6 @@ class Message(Base):
     content: Mapped[str | None] = mapped_column(EncryptedText, nullable=True)
 
     # Дефолт на уровне и Python, и самой базы
-    is_read: Mapped[bool] = mapped_column(
-        Boolean, default=False, server_default=text("false"), nullable=False
-    )
 
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

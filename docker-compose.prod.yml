@@ -1,6 +1,15 @@
 
 
 services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   db:
     image: postgres:16-alpine
     restart: unless-stopped
@@ -23,7 +32,17 @@ services:
   backend:
     build: ./backend
     restart: unless-stopped
+    # Один запуск Alembic до создания воркеров. Uvicorn читает WEB_CONCURRENCY.
+    command:
+      - sh
+      - -ec
+      - |
+        alembic upgrade head
+        exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips '*'
     environment:
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
+      MIGRATE_ON_STARTUP: "false"
+      REDIS_URL: redis://redis:6379/0
       PROJECT_NAME: ${PROJECT_NAME:-FastAPI Messenger}
       DEBUG: "false"
       POSTGRES_SERVER: db
@@ -48,6 +67,8 @@ services:
     # healthcheck задан в Dockerfile (HEALTHCHECK)
     depends_on:
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     
   frontend:

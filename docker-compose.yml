@@ -4,6 +4,17 @@
 # Порты открыты только на 127.0.0.1, чтобы БД и adminer не торчали в локальную сеть.
 
 services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:6379:6379"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
   db:
     image: postgres:16-alpine
     container_name: messenger_postgres
@@ -34,6 +45,7 @@ services:
       - POSTGRES_SERVER=db
       # На Windows события изменения файлов не доходят в контейнер — следим опросом
       - WATCHFILES_FORCE_POLLING=true
+      - REDIS_URL=redis://redis:6379/0
     # Dev-режим: uvicorn перезапускается сам при изменениях в смонтированной ./app
     command: >
       uvicorn app.main:app --host 0.0.0.0 --port 8000
@@ -52,6 +64,8 @@ services:
       - "127.0.0.1:8000:8000"
     depends_on:
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
 
   frontend:

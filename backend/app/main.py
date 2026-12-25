@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-
+from app.services import event_bus
 from alembic import command
 from alembic.config import Config
 from app.api.v1.router import api_v1_router
@@ -27,8 +27,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend" / "dist"
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
+async def _apply_migrations() -> None:
     # Apply Alembic migrations on startup. Any failure aborts startup:
     # serving requests without a valid schema is worse than not starting.
     alembic_ini_path = BASE_DIR / "alembic.ini"
@@ -42,19 +41,23 @@ async def lifespan(app: FastAPI):
         raise
     logger.info("Alembic database migrations applied successfully.")
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    if settings.MIGRATE_ON_STARTUP:
+        await _apply_migrations()
+
+    await event_bus.start()
     cleanup_task = asyncio.create_task(run_cleanup_loop())
     yield
     cleanup_task.cancel()
     with suppress(asyncio.CancelledError):
         await cleanup_task
-    # Cleanup database engine connections on shutdown
+
+    await event_bus.stop()
     await engine.dispose()
     # Запуск приложения
-    cleanup_task = asyncio.create_task(run_cleanup_loop())
 
-    yield
-    # Остановка приложения
-    cleanup_task.cancel()
 
 
 app = FastAPI(

@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     POSTGRES_USER: str = "postgres"
     POSTGRES_PASSWORD: str = "postgres"
     POSTGRES_DB: str = "messenger_db"
+    MIGRATE_ON_STARTUP: bool = True
 
     REDIS_URL: str = "redis://127.0.0.1:6379/0"
 

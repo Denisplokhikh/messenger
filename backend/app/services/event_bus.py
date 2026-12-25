@@ -1,3 +1,4 @@
+import asyncio
 from uuid import UUID
 import json
 import logging
@@ -6,10 +7,11 @@ from collections.abc import Sequence
 from app.services.connection_manager import manager
 from app.config import settings
 from redis.exceptions import RedisError
-
+import time
 logger = logging.getLogger(__name__)
 CHANNEL = "messenger:events"
 
+_listener_task: asyncio.Task[None] | None = None
 redis_client = redis.from_url(settings.REDIS_URL, decode_responses=True) 
 
 async def _publish_raw(payload: str) -> int:
@@ -40,3 +42,34 @@ async def broadcast(event: dict, user_ids: Sequence[UUID]) -> None:
         logger.warning("Redis publish failed, falling back to local broadcast", exc_info=True)
 
     await manager.broadcast_to_users(event, list(user_ids))
+
+async def _listen() -> None:
+
+    async with redis_client.pubsub() as pubsub:
+        await pubsub.subscribe(CHANNEL)
+
+        async for message in pubsub.listen():
+            if message["type"]!="message":
+                continue
+            try:
+                event, user_ids = decode_event(message["data"])
+            
+            except(ValueError, KeyError, TypeError):
+                logger.warning("Invalid Redis event, skipping", exc_info=True)
+                continue
+            await manager.broadcast_to_users(event, user_ids)
+
+async def _listen_forever() -> None:
+    delay = 0.5
+    while True:
+        started_at = time.monotonic()
+        try:
+            await _listen()
+        except RedisError:
+            if time.monotonic() - started_at > 10:
+                delay = 0.5
+
+            logger.warning("Redis connection lost, retrying in %s seconds",delay,exc_info=True)   
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 5)
+            

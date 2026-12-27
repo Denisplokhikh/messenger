@@ -10,6 +10,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from app.config import settings
+from app.services import s3_storage
 
 # Формат файла на диске:
 #   заголовок: MAGIC (4) + VERSION (1) + nonce_prefix (8, свой у каждого файла)
@@ -61,12 +62,28 @@ def new_storage_key() -> str:
     return secrets.token_hex(32)
 
 
-def path_for(storage_key: str, thumb: bool = False) -> Path:
+def _relative_path(storage_key: str, thumb: bool) -> Path:
     if not _STORAGE_KEY_RE.fullmatch(storage_key):
         raise ValueError("invalid storage key")
     # Раскладываем по подпапкам из первых двух символов, чтобы в одной папке не копились сотни тысяч файлов
     name = f"{storage_key}_thumb" if thumb else storage_key
-    return settings.ATTACHMENTS_DIR / storage_key[:2] / name
+    return Path(storage_key[:2]) / name
+
+
+def path_for(storage_key: str, thumb: bool = False, *, directory: Path | None = None) -> Path:
+    root = settings.ATTACHMENTS_DIR if directory is None else directory
+    return root / _relative_path(storage_key, thumb)
+
+
+def object_key(storage_key: str, thumb: bool = False) -> str:
+    return "attachments/" + _relative_path(storage_key, thumb).as_posix()
+
+
+async def upload_encrypted(storage_key: str, thumb: bool = False, *, directory: Path | None = None) -> None:
+    """Загружает готовый зашифрованный файл. Локальной копией управляет вызывающий код."""
+    path = path_for(storage_key, thumb, directory=directory)
+    with path.open("rb") as stream:
+        await s3_storage.upload_file(object_key(storage_key, thumb), stream)
 
 
 class EncryptedWriter:
@@ -80,8 +97,9 @@ class EncryptedWriter:
     Синхронный — из async-кода вызывать через run_in_threadpool.
     """
 
-    def __init__(self, storage_key: str, thumb: bool = False):
-        self._final = path_for(storage_key, thumb)
+    def __init__(self, storage_key: str, thumb: bool = False, *, directory: Path | None = None):
+        # Для S3 вызывающий код держит TemporaryDirectory открытой до завершения загрузки.
+        self._final = path_for(storage_key, thumb, directory=directory)
         self._part = self._final.with_name(self._final.name + ".part")
         self._buffer = bytearray()
         self._index = 0
@@ -169,6 +187,19 @@ def iter_decrypted(storage_key: str, thumb: bool = False) -> Iterator[bytes]:
 def delete_files(storage_key: str) -> None:
     path_for(storage_key).unlink(missing_ok=True)
     path_for(storage_key, thumb=True).unlink(missing_ok=True)
+
+
+async def delete_s3_files(storage_key: str, has_thumbnail: bool) -> None:
+    """При откате пытаемся удалить каждый объект, даже если удаление предыдущего не удалось."""
+    keys = [object_key(storage_key)]
+    if has_thumbnail:
+        keys.append(object_key(storage_key, thumb=True))
+
+    for key in keys:
+        try:
+            await s3_storage.delete_file(key)
+        except Exception:
+            logger.exception("Failed to delete S3 object %s", key)
 
 
 def delete_many(storage_keys: Iterable[str]) -> None:

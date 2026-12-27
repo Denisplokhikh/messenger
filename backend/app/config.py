@@ -17,6 +17,12 @@ class Settings(BaseSettings):
 
     REDIS_URL: str = "redis://127.0.0.1:6379/0"
 
+    S3_ENDPOINT_URL: str = "https://storage.yandexcloud.net"
+    S3_REGION: str = "ru-central1"
+    S3_BUCKET: str = ""
+    S3_ACCESS_KEY_ID: str = ""
+    S3_SECRET_ACCESS_KEY: str = ""
+
     # Тесты используют один движок сразу в нескольких event loop'ах (pytest-asyncio и
     # поток TestClient), а пул соединений между loop'ами шарить нельзя — см. app/database.py
     TESTING: bool = False

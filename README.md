@@ -73,7 +73,7 @@ cp .env.example .env        # и заполните MESSAGE_ENCRYPTION_KEY
 docker compose up -d --build
 ```
 
-- Приложение: **http://127.0.0.1:8000** (код из `./app` подхватывается без пересборки, `--reload`)
+- Приложение в Docker Compose доступно по адресу **http://127.0.0.1:3000**.
 - Swagger UI: **http://127.0.0.1:8000/docs**, ReDoc: **http://127.0.0.1:8000/redoc**
 - Adminer: **http://127.0.0.1:8080** (сервер `db`)
 - Postgres: `127.0.0.1:5432`, креды из `.env`
@@ -88,7 +88,7 @@ docker compose up -d --build
 
 Настройка ресурса в Coolify:
 1. New Resource → репозиторий → Build Pack **Docker Compose**, файл `/docker-compose.prod.yml`.
-2. У сервиса `backend` указать домен с портом: `https://chat.example.com:8000`.
+2. Назначьте домен `https://chat.example.com:80` только сервису `frontend`. Удалите этот домен у `backend`. Nginx отдаёт интерфейс и проксирует `/api/` (включая WebSocket) и `/media/` на `backend:8000`.
 3. Environment Variables: `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `SECRET_KEY`, `MESSAGE_ENCRYPTION_KEY` (без них деплой упадёт сразу).
 4. Auto Deploy выключен — деплой запускается вручную кнопкой **Deploy** в Coolify.
 5. Включить бэкапы Postgres. Копию `MESSAGE_ENCRYPTION_KEY` хранить отдельно: без неё бэкап бесполезен.
@@ -103,7 +103,7 @@ CI (`.github/workflows/ci.yml`) на PR и push в `master` гоняет backend
 cd frontend
 npm install
 npm run dev      # http://localhost:5173, /api и WebSocket проксируются на :8000
-npm run build    # сборка в frontend/dist — её отдаёт FastAPI на http://127.0.0.1:8000
+npm run build    # локальная сборка в frontend/dist. В Docker сборку выполняет образ frontend
 npm run lint
 ```
 

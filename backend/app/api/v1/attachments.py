@@ -23,8 +23,10 @@ from app.services.attachment_storage import (
     CorruptedFileError,
     EncryptedWriter,
     delete_files,
+    delete_s3_files,
     iter_decrypted,
     new_storage_key,
+    upload_encrypted,
     write_encrypted,
 )
 from app.services.file_service import clean_file_name, detect_kind, process_image
@@ -85,6 +87,7 @@ async def attach_files(
     kind, mime = detect_kind(head)
 
     key = new_storage_key()
+    upload_started = False
     width = height = None
     try:
         if kind == "image":
@@ -111,6 +114,12 @@ async def attach_files(
             except FileTooLarge:
                 raise _too_large()
 
+        upload_started = True
+        await upload_encrypted(key)
+
+        if kind == "image":
+            await upload_encrypted(key, thumb=True)
+
         attachment = Attachment(
             uploader_id=current_user.id,
             kind=kind,
@@ -125,9 +134,12 @@ async def attach_files(
         db.add(attachment)
         await db.commit()
     except BaseException:
-        # Не записалось в базу (или на диск) — файлы никому не нужны.
-        # Без await: это два быстрых unlink, а await при отмене запроса (CancelledError) сам может прерваться
-        delete_files(key)
+        try:
+            delete_files(key)
+        except Exception:
+            logger.exception("Failed to delete local attachment %s", key)
+        if upload_started:
+            await delete_s3_files(key, has_thumbnail=kind == "image")
         raise
 
     await db.refresh(attachment)

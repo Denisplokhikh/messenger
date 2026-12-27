@@ -1,10 +1,13 @@
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from app.config import settings
 from app.services import attachment_storage as storage
+from app.services import s3_storage
 from app.services.attachment_storage import (
     CHUNK_SIZE,
     ENCRYPTED_CHUNK_SIZE,
@@ -33,6 +36,69 @@ def _store(data: bytes, portion: int | None = None) -> str:
 
 def _read(key: str, thumb: bool = False) -> bytes:
     return b"".join(storage.iter_decrypted(key, thumb))
+
+
+def test_object_key():
+    key = "ab" + "0" * 62
+    assert storage.object_key(key) == f"attachments/ab/{key}"
+    assert storage.object_key(key, thumb=True) == f"attachments/ab/{key}_thumb"
+    with pytest.raises(ValueError):
+        storage.object_key("../bad")
+
+
+@pytest.mark.parametrize("has_thumbnail", [False, True])
+async def test_delete_s3_files_continues_after_original_fails(monkeypatch, has_thumbnail, caplog):
+    key = storage.new_storage_key()
+    original = storage.object_key(key)
+    thumb = storage.object_key(key, thumb=True)
+    attempted = []
+
+    async def delete(name):
+        attempted.append(name)
+        if name == original:
+            raise OSError("offline")
+
+    monkeypatch.setattr(s3_storage, "delete_file", delete)
+    await storage.delete_s3_files(key, has_thumbnail=has_thumbnail)
+    assert attempted == ([original, thumb] if has_thumbnail else [original])
+    assert original in caplog.text
+
+
+async def test_upload_keeps_local_ciphertext(monkeypatch):
+    key = _store(b"hello")
+    raw = storage.path_for(key).read_bytes()
+    streams = []
+
+    async def upload(name, stream):
+        assert name == storage.object_key(key)
+        assert stream.read() == raw
+        streams.append(stream)
+
+    monkeypatch.setattr(s3_storage, "upload_file", upload)
+    await storage.upload_encrypted(key)
+    assert streams[0].closed
+    assert _read(key) == b"hello"
+
+
+async def test_temporary_thumbnail_cleanup_on_upload_error(monkeypatch):
+    key = storage.new_storage_key()
+    streams = []
+
+    async def upload(name, stream):
+        assert name == storage.object_key(key, thumb=True)
+        assert stream.read(len(MAGIC)) == MAGIC
+        streams.append(stream)
+        raise OSError("offline")
+
+    monkeypatch.setattr(s3_storage, "upload_file", upload)
+    with pytest.raises(OSError, match="offline"), TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        with storage.EncryptedWriter(key, thumb=True, directory=directory) as writer:
+            writer.write(b"preview")
+        await storage.upload_encrypted(key, thumb=True, directory=directory)
+    assert streams[0].closed
+    assert not directory.exists()
+    assert not storage.path_for(key, thumb=True).exists()
 
 
 # Размеры вокруг границы куска: ошибки на единицу прячутся именно там

@@ -27,6 +27,11 @@ def disable_limiter():
     yield
     limiter.enabled = True
 
+@pytest.fixture(autouse=True)
+async def dispose_redis():
+    yield
+    from app.services.event_bus import redis_client
+    await redis_client.aclose()
 
 @pytest.fixture(autouse=True)
 async def dispose_engine():

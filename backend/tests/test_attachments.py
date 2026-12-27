@@ -7,14 +7,16 @@ import time
 import uuid
 from urllib.parse import parse_qs, urlparse
 
+import pytest
 from fastapi.testclient import TestClient
 from httpx import AsyncClient
 from PIL import Image
 from sqlalchemy import select, update
 
+from app.api.v1 import attachments
 from app.config import settings
 from app.models.attachment import Attachment
-from app.services import attachment_storage as storage
+from app.services import attachment_storage as storage, s3_storage
 from app.services.attachment_cleanup import UNSENT_TTL, delete_unsent_attachments
 from app.utils.security import sign_attachment
 
@@ -87,6 +89,31 @@ async def test_image_is_reencoded_and_both_variants_download(client: AsyncClient
     thumb = await client.get(att["thumb_url"])
     assert thumb.status_code == 200
     assert max(Image.open(io.BytesIO(thumb.content)).size) == 400
+
+
+async def test_upload_error_survives_local_cleanup_failure(client, create_user, monkeypatch):
+    user = await create_user()
+    uploaded = []
+    deleted = []
+
+    async def upload(name, stream):
+        uploaded.append(name)
+        if name.endswith("_thumb"):
+            raise OSError("thumbnail upload failed")
+
+    def fail_local_delete(key):
+        raise PermissionError("locked")
+
+    async def delete(name):
+        deleted.append(name)
+
+    monkeypatch.setattr(s3_storage, "upload_file", upload)
+    monkeypatch.setattr(s3_storage, "delete_file", delete)
+    monkeypatch.setattr(attachments, "delete_files", fail_local_delete)
+    with pytest.raises(OSError, match="thumbnail upload failed"):
+        await _upload(client, user, "photo.png", _png())
+    assert len(uploaded) == 2
+    assert deleted == uploaded
 
 
 async def test_plain_file_roundtrip(client: AsyncClient, create_user):

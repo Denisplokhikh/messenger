@@ -1,10 +1,14 @@
 import os
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from app.config import settings
 from app.services import attachment_storage as storage
+from app.services import s3_storage
 from app.services.attachment_storage import (
     CHUNK_SIZE,
     ENCRYPTED_CHUNK_SIZE,
@@ -27,12 +31,106 @@ def _store(data: bytes, portion: int | None = None) -> str:
             writer.write(data)
         else:
             for i in range(0, len(data), portion):
-                writer.write(data[i:i + portion])
+                writer.write(data[i : i + portion])
     return key
 
 
 def _read(key: str, thumb: bool = False) -> bytes:
     return b"".join(storage.iter_decrypted(key, thumb))
+
+
+@pytest.mark.parametrize("size", [0, CHUNK_SIZE, 2 * CHUNK_SIZE + 123])
+def test_decrypted_stream_roundtrip(size):
+    data = os.urandom(size)
+    key = _store(data)
+    encrypted = storage.path_for(key).read_bytes()
+
+    with BytesIO(encrypted) as stream:
+        assert b"".join(storage.iter_decrypted_stream(stream)) == data
+        assert not stream.closed
+
+
+def test_decrypted_stream_handles_short_reads():
+    class SlowStream(BytesIO):
+        def read(self, size=-1):
+            return super().read(7 if size < 0 else min(size, 7))
+
+    data = os.urandom(CHUNK_SIZE + 123)
+    key = _store(data)
+    with SlowStream(storage.path_for(key).read_bytes()) as stream:
+        assert b"".join(storage.iter_decrypted_stream(stream)) == data
+
+
+def test_decrypted_stream_rejects_bad_header():
+    with BytesIO(b"\x00" * HEADER_SIZE) as stream:
+        with pytest.raises(CorruptedFileError, match="bad header"):
+            next(storage.iter_decrypted_stream(stream))
+        assert not stream.closed
+
+
+def test_object_key():
+    key = "ab" + "0" * 62
+    assert storage.object_key(key) == f"attachments/ab/{key}"
+    assert storage.object_key(key, thumb=True) == f"attachments/ab/{key}_thumb"
+    with pytest.raises(ValueError):
+        storage.object_key("../bad")
+
+
+@pytest.mark.parametrize("has_thumbnail", [False, True])
+async def test_delete_s3_files_continues_after_original_fails(
+    monkeypatch, has_thumbnail, caplog
+):
+    key = storage.new_storage_key()
+    original = storage.object_key(key)
+    thumb = storage.object_key(key, thumb=True)
+    attempted = []
+
+    async def delete(name):
+        attempted.append(name)
+        if name == original:
+            raise OSError("offline")
+
+    monkeypatch.setattr(s3_storage, "delete_file", delete)
+    await storage.delete_s3_files(key, has_thumbnail=has_thumbnail)
+    assert attempted == ([original, thumb] if has_thumbnail else [original])
+    assert original in caplog.text
+
+
+async def test_upload_keeps_local_ciphertext(monkeypatch):
+    key = _store(b"hello")
+    raw = storage.path_for(key).read_bytes()
+    streams = []
+
+    async def upload(name, stream):
+        assert name == storage.object_key(key)
+        assert stream.read() == raw
+        streams.append(stream)
+
+    monkeypatch.setattr(s3_storage, "upload_file", upload)
+    await storage.upload_encrypted(key)
+    assert streams[0].closed
+    assert _read(key) == b"hello"
+
+
+async def test_temporary_thumbnail_cleanup_on_upload_error(monkeypatch):
+    key = storage.new_storage_key()
+    streams = []
+
+    async def upload(name, stream):
+        assert name == storage.object_key(key, thumb=True)
+        assert stream.read(len(MAGIC)) == MAGIC
+        streams.append(stream)
+        raise OSError("offline")
+
+    monkeypatch.setattr(s3_storage, "upload_file", upload)
+    with pytest.raises(OSError, match="offline"), TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        with storage.EncryptedWriter(key, thumb=True, directory=directory) as writer:
+            writer.write(b"preview")
+        await storage.upload_encrypted(key, thumb=True, directory=directory)
+    assert streams[0].closed
+    assert not directory.exists()
+    assert not storage.path_for(key, thumb=True).exists()
 
 
 # Размеры вокруг границы куска: ошибки на единицу прячутся именно там
@@ -95,7 +193,7 @@ def _flip_byte(header, chunks):
 
 
 def _change_version(header, chunks):
-    return MAGIC + b"\x02" + header[len(MAGIC) + 1:], chunks
+    return MAGIC + b"\x02" + header[len(MAGIC) + 1 :], chunks
 
 
 def _change_nonce_prefix(header, chunks):
@@ -104,14 +202,24 @@ def _change_nonce_prefix(header, chunks):
 
 @pytest.mark.parametrize(
     "tamper",
-    [_swap_chunks, _drop_last_chunk, _append_garbage, _flip_byte, _change_version, _change_nonce_prefix],
+    [
+        _swap_chunks,
+        _drop_last_chunk,
+        _append_garbage,
+        _flip_byte,
+        _change_version,
+        _change_nonce_prefix,
+    ],
 )
 def test_tampered_file_is_rejected(tamper):
     key = _store(os.urandom(3 * CHUNK_SIZE + 5))  # 4 куска
     path = storage.path_for(key)
     raw = path.read_bytes()
     body = raw[HEADER_SIZE:]
-    chunks = [body[i:i + ENCRYPTED_CHUNK_SIZE] for i in range(0, len(body), ENCRYPTED_CHUNK_SIZE)]
+    chunks = [
+        body[i : i + ENCRYPTED_CHUNK_SIZE]
+        for i in range(0, len(body), ENCRYPTED_CHUNK_SIZE)
+    ]
 
     header, chunks = tamper(raw[:HEADER_SIZE], chunks)
     path.write_bytes(header + b"".join(chunks))

@@ -50,16 +50,12 @@ services:
     command: >
       uvicorn app.main:app --host 0.0.0.0 --port 8000
       --proxy-headers --forwarded-allow-ips *
-      --reload --reload-dir /backend/app
+      --workers 4
     volumes:
       - ./backend/app:/backend/app
       - ./backend/alembic:/backend/alembic
       - ./backend/alembic.ini:/backend/alembic.ini
 
-      # Аватарки и прочие загрузки переживают пересборку контейнера
-      - media_data:/backend/media
-      # Вложения из чатов: отдельно от media, потому что media раздаётся публично
-      - attachments_data:/backend/attachments
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -91,5 +87,3 @@ services:
 
 volumes:
   postgres_data:
-  media_data:
-  attachments_data:

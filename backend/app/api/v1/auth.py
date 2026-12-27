@@ -1,5 +1,6 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.security import OAuth2PasswordRequestForm
@@ -67,7 +68,7 @@ async def login_for_access_token(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Inactive user")
 
     # «Последний заход» отмечаем и здесь: WebSocket после логина может не подключиться
-    user.last_seen_at = datetime.now(timezone.utc)
+    user.last_seen_at = datetime.now(UTC)
     await db.commit()
 
     access_token = create_access_token(subject=user.uuid)

@@ -17,6 +17,12 @@ class Settings(BaseSettings):
 
     REDIS_URL: str = "redis://127.0.0.1:6379/0"
 
+    S3_ENDPOINT_URL: str = "https://storage.yandexcloud.net"
+    S3_REGION: str = "ru-central1"
+    S3_BUCKET: str = ""
+    S3_ACCESS_KEY_ID: str = ""
+    S3_SECRET_ACCESS_KEY: str = ""
+
     # Тесты используют один движок сразу в нескольких event loop'ах (pytest-asyncio и
     # поток TestClient), а пул соединений между loop'ами шарить нельзя — см. app/database.py
     TESTING: bool = False
@@ -33,8 +39,6 @@ class Settings(BaseSettings):
     ATTACHMENT_ENCRYPTION_KEY: str
     MAX_ATTACHMENT_BYTES: int = 50 * 1024 * 1024
     MAX_ATTACHMENTS_PER_MESSAGE: int = 10
-    # Загруженные пользователями файлы (аватарки), раздаются по /media
-    MEDIA_DIR: Path = Path(__file__).resolve().parent.parent / "media"
     ATTACHMENTS_DIR: Path = Path(__file__).resolve().parent.parent / "attachments"
 
     model_config = SettingsConfigDict(

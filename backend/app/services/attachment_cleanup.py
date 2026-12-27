@@ -2,7 +2,6 @@ import asyncio
 import datetime
 import logging
 
-from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import delete, func, select
 
 from app.database import AsyncSessionLocal
@@ -32,15 +31,15 @@ async def delete_unsent_attachments() -> int:
         stmt = (
             delete(Attachment)
             .where(Attachment.message_id.is_(None), Attachment.created_at < cutoff)
-            .returning(Attachment.storage_key)
+            .returning(Attachment.storage_key, Attachment.has_thumbnail)
             .execution_options(synchronize_session=False)
         )
-        storage_keys = list((await session.execute(stmt)).scalars().all())
+        storage_keys = [(key, thumb) for key, thumb in await session.execute(stmt)]
         await session.commit()
 
     # Файлы — только после commit: если база откатится, файлы ещё нужны
     if storage_keys:
-        await run_in_threadpool(delete_many, storage_keys)
+        await delete_many(storage_keys)
     return len(storage_keys)
 
 

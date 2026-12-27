@@ -417,7 +417,7 @@ async def test_cannot_edit_deleted_message(client: AsyncClient, create_user, cre
 
 
 async def test_delete_message_removes_attachment_files(
-    client: AsyncClient, create_user, create_direct_chat, db_session
+    client: AsyncClient, create_user, create_direct_chat, db_session, s3_objects
 ):
     from app.models.attachment import Attachment
     from app.services import attachment_storage as storage
@@ -446,12 +446,12 @@ async def test_delete_message_removes_attachment_files(
             {"uuid": attachment_uuid},
         )
     ).scalar_one()
-    path = storage.path_for(row)
-    assert path.exists()
+    key = storage.object_key(row)
+    assert key in s3_objects
 
     await client.delete(f"{url}/{sent.json()['id']}", headers=user1["headers"])
 
-    # Ни строки в базе, ни файла на диске: иначе «удалённое» вложение можно было бы скачать по ссылке
+    # Ни строки в базе, ни объекта в S3: иначе «удалённое» вложение можно было бы скачать по ссылке
     left = (
         await db_session.execute(
             sql_text("SELECT count(*) FROM attachments WHERE uuid = :uuid"),
@@ -459,5 +459,5 @@ async def test_delete_message_removes_attachment_files(
         )
     ).scalar_one()
     assert left == 0
-    assert not path.exists()
+    assert key not in s3_objects
 

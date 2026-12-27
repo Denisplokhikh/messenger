@@ -18,7 +18,7 @@ from app.schemas.user import (
     VerifyPasswordRequest,
 )
 from app.services.avatar_service import (
-    AVATARS_DIR,
+    upload_avatar,
     AVATARS_URL_PREFIX,
     MAX_AVATAR_BYTES,
     delete_avatar_file,
@@ -83,21 +83,20 @@ async def set_profile_picture(
 
     # Случайное имя: не угадать чужой файл и не зависеть от имени, присланного клиентом
     filename = f"{uuid.uuid4().hex}.webp"
-    AVATARS_DIR.mkdir(parents=True, exist_ok=True)
-    await run_in_threadpool((AVATARS_DIR / filename).write_bytes, webp)
+    await upload_avatar(filename, webp)
 
     old_url = current_user.avatar_url
     current_user.avatar_url = AVATARS_URL_PREFIX + filename
     try:
         await db.commit()
-    except Exception:
+    except BaseException:
         # В базу не записалось — новый файл никому не нужен
-        delete_avatar_file(AVATARS_URL_PREFIX + filename)
+        await delete_avatar_file(AVATARS_URL_PREFIX + filename)
         raise
     await db.refresh(current_user)
 
     # Старый файл удаляем только после успешного коммита, иначе пользователь останется без аватарки
-    delete_avatar_file(old_url)
+    await delete_avatar_file(old_url)
     return current_user
 
 
@@ -113,7 +112,7 @@ async def delete_profile_picture(
     current_user.avatar_url = None
     await db.commit()
     await db.refresh(current_user)
-    delete_avatar_file(old_url)
+    await delete_avatar_file(old_url)
     return current_user
 
 @router.delete("/me", status_code=status.HTTP_204_NO_CONTENT)
@@ -150,7 +149,7 @@ async def delete_profile(
     current_user.deleted_at = func.now()
     await db.commit()
 
-    delete_avatar_file(old_avatar_url)
+    await delete_avatar_file(old_avatar_url)
 
     # Закрываем открытые вкладки; ws.py сам вызовет manager.disconnect на WebSocketDisconnect
     for websocket in list(manager.active_connections.get(user_uuid, ())):

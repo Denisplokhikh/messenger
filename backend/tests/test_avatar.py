@@ -15,10 +15,12 @@ def make_png(size=(400, 300)) -> bytes:
 
 
 async def upload(client: AsyncClient, user: dict, data: bytes, name="avatar.png"):
-    return await client.post(URL, files={"file": (name, data, "image/png")}, headers=user["headers"])
+    return await client.post(
+        URL, files={"file": (name, data, "image/png")}, headers=user["headers"]
+    )
 
 
-async def test_upload_avatar(client: AsyncClient, create_user):
+async def test_upload_avatar(client: AsyncClient, create_user, s3_objects):
     user = await create_user()
     resp = await upload(client, user, make_png())
     assert resp.status_code == 200, resp.text
@@ -28,6 +30,7 @@ async def test_upload_avatar(client: AsyncClient, create_user):
     # Файл раздаётся и перекодирован в квадратный WebP, даже если прислали прямоугольный PNG
     file_resp = await client.get(avatar_url)
     assert file_resp.status_code == 200
+    assert s3_objects[avatar_url.removeprefix("/media/")] == file_resp.content
     with Image.open(io.BytesIO(file_resp.content)) as img:
         assert img.format == "WEBP"
         assert img.width == img.height
@@ -73,7 +76,18 @@ async def test_avatar_url_cannot_be_set_directly(client: AsyncClient, create_use
     # Иначе можно поставить ссылку на свой сервер и собирать IP всех, кто видит аватар
     user = await create_user()
     resp = await client.patch(
-        "/api/v1/users/me", json={"avatar_url": "https://evil.example/x.png"}, headers=user["headers"]
+        "/api/v1/users/me",
+        json={"avatar_url": "https://evil.example/x.png"},
+        headers=user["headers"],
     )
     assert resp.status_code == 200
     assert resp.json()["avatar_url"] is None
+
+
+async def test_avatar_storage_not_configured(client, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "S3_BUCKET", "")
+    resp = await client.get("/media/avatars/" + "a" * 32 + ".webp")
+    assert resp.status_code == 503
+    assert (await client.get("/media/avatars/invalid.webp")).status_code == 404

@@ -16,8 +16,18 @@ jobs:
     # Страховка на случай зависания вне тестов (сбор/плагины): job не будет висеть до лимита GitHub
     timeout-minutes: 15
 
-    # Тесты ходят в настоящий Postgres, поэтому поднимаем его рядом с job
+    # Для интеграционных проверок поднимаем отдельные Redis и PostgreSQL.
     services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - "127.0.0.1:6379:6379"
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+          --health-start-period 30s
       postgres:
         image: postgres:16-alpine
         env:
@@ -34,6 +44,7 @@ jobs:
 
     # app/config.py читает настройки из переменных окружения
     env:
+      REDIS_URL: redis://127.0.0.1:6379/0
       POSTGRES_SERVER: 127.0.0.1
       POSTGRES_PORT: 5432
       POSTGRES_USER: postgres
@@ -60,6 +71,27 @@ jobs:
       # Таблицы создаются миграциями, без этого шага тестам негде хранить данные
       - name: Apply migrations
         run: uv run alembic upgrade head
+
+      - name: Verify Redis Pub/Sub
+        run: |
+          uv run python - <<'PY'
+          import asyncio
+          from uuid import uuid4
+          from app.services import event_bus
+
+          async def check():
+              event, recipients = {"type": "ci_probe"}, [uuid4()]
+              async with event_bus.redis_client as client, client.pubsub() as subscriber:
+                  await subscriber.subscribe(event_bus.CHANNEL)
+                  ack = await subscriber.get_message(timeout=5)
+                  assert ack and ack["type"] == "subscribe", "Redis subscription failed"
+                  await event_bus.broadcast(event, recipients)
+                  message = await subscriber.get_message(timeout=5)
+                  assert message and message["type"] == "message", "No event received via Redis"
+                  assert event_bus.decode_event(message["data"]) == (event, recipients)
+
+          asyncio.run(check())
+          PY
 
       - name: Run tests
         run: uv run pytest -v

@@ -1,23 +1,25 @@
-from pathlib import Path
-from contextlib import asynccontextmanager, suppress
 import asyncio
 import logging
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 
+from alembic.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from app.services import event_bus
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+
 from alembic import command
-from alembic.config import Config
 from app.api.v1.router import api_v1_router
 from app.config import settings
 from app.database import engine
+from app.services import event_bus
 from app.services.attachment_cleanup import run_cleanup_loop
-
-from slowapi import _rate_limit_exceeded_handler
-from slowapi.errors import RateLimitExceeded
+from app.services.avatar_service import read_avatar
 from app.utils.limiter import limiter
 
 logger = logging.getLogger(__name__)
@@ -59,7 +61,6 @@ async def lifespan(app: FastAPI):
     # Запуск приложения
 
 
-
 app = FastAPI(
     title=settings.PROJECT_NAME,
     version="1.0.0",
@@ -67,7 +68,7 @@ app = FastAPI(
     lifespan=lifespan,
     docs_url="/docs" if settings.DEBUG else None,
     redoc_url="/redoc" if settings.DEBUG else None,
-    openapi_url="/openapi.json" if settings.DEBUG else None
+    openapi_url="/openapi.json" if settings.DEBUG else None,
 )
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
@@ -95,6 +96,7 @@ async def cache_static_assets(request: Request, call_next):
         response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     return response
 
+
 app.include_router(api_v1_router)
 
 
@@ -107,13 +109,21 @@ async def health_check():
     }
 
 
-# Загруженные пользователями файлы. StaticFiles падает на несуществующей папке, поэтому создаём заранее.
-# Монтируем до SPA fallback, иначе /media/... вернёт index.html
-settings.MEDIA_DIR.mkdir(parents=True, exist_ok=True)
-app.mount("/media", StaticFiles(directory=settings.MEDIA_DIR), name="media")
+@app.exception_handler(BotoCoreError)
+@app.exception_handler(ClientError)
+async def storage_unavailable(request: Request, exc: Exception):
+    logger.error("Object storage request failed", exc_info=exc)
+    return JSONResponse(status_code=503, content={"detail": "Storage unavailable"})
 
-# Вложения из чатов. Специально не монтируем: их отдаёт эндпоинт только участникам чата
-settings.ATTACHMENTS_DIR.mkdir(parents=True, exist_ok=True)
+
+@app.get("/media/avatars/{filename}", include_in_schema=False)
+async def get_avatar(filename: str):
+    try:
+        data = await read_avatar(filename)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Avatar not found")
+    return Response(data, media_type="image/webp", headers={"X-Content-Type-Options": "nosniff"})
+
 
 # Ассеты Vite: в имени файла есть хеш, поэтому их можно кешировать надолго
 if (FRONTEND_DIR / "assets").exists():
@@ -124,7 +134,7 @@ if (FRONTEND_DIR / "assets").exists():
 # Должен быть объявлен последним, чтобы не перехватывать API.
 @app.get("/{full_path:path}", include_in_schema=False)
 async def serve_spa(full_path: str):
-    if full_path == "api" or full_path.startswith("api/"):
+    if full_path == "api" or full_path.startswith(("api/", "media/")):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
 
     # Файлы из корня dist (favicon.svg и т.п.)
@@ -141,4 +151,3 @@ async def serve_spa(full_path: str):
         )
     # index.html не кешируем, чтобы после деплоя браузер сразу получил ссылки на новые ассеты
     return FileResponse(index_file, headers={"Cache-Control": "no-cache"})
-

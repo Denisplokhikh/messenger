@@ -3,7 +3,10 @@ import itertools
 import logging
 import time
 import uuid
-from pathlib import PurePath
+from collections.abc import AsyncIterator
+from contextlib import ExitStack
+from pathlib import Path, PurePath
+from tempfile import TemporaryDirectory
 from typing import Annotated, BinaryIO
 from urllib.parse import quote
 
@@ -31,10 +34,10 @@ from app.services.attachment_storage import (
     CHUNK_SIZE,
     CorruptedFileError,
     EncryptedWriter,
-    delete_files,
     delete_s3_files,
-    iter_decrypted,
+    iter_decrypted_stream,
     new_storage_key,
+    open_encrypted_stream,
     upload_encrypted,
     write_encrypted,
 )
@@ -61,13 +64,13 @@ def _too_large() -> HTTPException:
     )
 
 
-def _store_file(src: BinaryIO, storage_key: str) -> int:
+def _store_file(src: BinaryIO, storage_key: str, directory: Path) -> int:
     """Шифрует файл на диск кусками, не читая его в память целиком. Возвращает размер.
 
     Starlette к этому моменту уже сохранила загрузку во временный файл, поэтому читаем синхронно,
     в threadpool.
     """
-    with EncryptedWriter(storage_key) as writer:
+    with EncryptedWriter(storage_key, directory=directory) as writer:
         while chunk := src.read(CHUNK_SIZE):
             writer.write(chunk)
             # Размер из multipart уже проверен, это страховка на случай, если его не было
@@ -91,7 +94,9 @@ async def attach_files(
     # Тип определяем по первым байтам, Content-Type от клиента не верим
     head = await file.read(261)
     if not head:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Пустой файл")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Пустой файл"
+        )
     await file.seek(0)
     kind, mime = detect_kind(head)
 
@@ -99,35 +104,38 @@ async def attach_files(
     upload_started = False
     width = height = None
     try:
-        if kind == "image":
-            # Pillow нужна вся картинка в памяти, но она не больше MAX_ATTACHMENT_BYTES
-            data = await file.read(settings.MAX_ATTACHMENT_BYTES + 1)
-            if len(data) > settings.MAX_ATTACHMENT_BYTES:
-                raise _too_large()
-            try:
-                async with _image_slots:
-                    processed = await run_in_threadpool(process_image, data)
-            except ValueError:
-                # Первые байты как у картинки, а дальше файл битый
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST, detail="Не удалось обработать изображение"
-                )
-            await run_in_threadpool(write_encrypted, key, processed.full)
-            await run_in_threadpool(write_encrypted, key, processed.thumb, True)
-            # Размер того, что получит скачавший: для картинок это уже пережатый WebP
-            size = len(processed.full)
-            mime, width, height = "image/webp", processed.width, processed.height
-        else:
-            try:
-                size = await run_in_threadpool(_store_file, file.file, key)
-            except FileTooLarge:
-                raise _too_large()
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            if kind == "image":
+                # Pillow нужна вся картинка в памяти, но она не больше MAX_ATTACHMENT_BYTES
+                data = await file.read(settings.MAX_ATTACHMENT_BYTES + 1)
+                if len(data) > settings.MAX_ATTACHMENT_BYTES:
+                    raise _too_large()
+                try:
+                    async with _image_slots:
+                        processed = await run_in_threadpool(process_image, data)
+                except ValueError:
+                    # Первые байты как у картинки, а дальше файл битый
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Не удалось обработать изображение",
+                    )
+                await run_in_threadpool(write_encrypted, key, processed.full, directory=directory)
+                await run_in_threadpool(write_encrypted, key, processed.thumb, True, directory=directory)
+                # Размер того, что получит скачавший: для картинок это уже пережатый WebP
+                size = len(processed.full)
+                mime, width, height = "image/webp", processed.width, processed.height
+            else:
+                try:
+                    size = await run_in_threadpool(_store_file, file.file, key, directory)
+                except FileTooLarge:
+                    raise _too_large()
 
-        upload_started = True
-        await upload_encrypted(key)
+            upload_started = True
+            await upload_encrypted(key, directory=directory)
 
-        if kind == "image":
-            await upload_encrypted(key, thumb=True)
+            if kind == "image":
+                await upload_encrypted(key, thumb=True, directory=directory)
 
         attachment = Attachment(
             uploader_id=current_user.id,
@@ -143,10 +151,6 @@ async def attach_files(
         db.add(attachment)
         await db.commit()
     except BaseException:
-        try:
-            delete_files(key)
-        except Exception:
-            logger.exception("Failed to delete local attachment %s", key)
         if upload_started:
             await delete_s3_files(key, has_thumbnail=kind == "image")
         raise
@@ -155,10 +159,17 @@ async def attach_files(
     return attachment
 
 
+async def _download_resources() -> AsyncIterator[ExitStack]:
+    # Поток нужен до конца отправки ответа, а не только до return из эндпоинта.
+    with ExitStack() as resources:
+        yield resources
+
+
 @router.get("/{attachment_uuid}/{variant}")
 async def download_attachment(
     attachment_uuid: uuid.UUID,
     variant: AttachmentVariant,
+    resources: Annotated[ExitStack, Depends(_download_resources, scope="request")],
     exp: int,
     # Проверяем формат до compare_digest: на не-ASCII строке он бросает TypeError, а это был бы 500
     sig: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
@@ -170,31 +181,39 @@ async def download_attachment(
     Доступ даёт подпись, а её сервер выдаёт только тем, кто видит сообщение (или загрузил файл).
     """
     if not verify_attachment_signature(attachment_uuid, variant, exp, sig):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid or expired link")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Invalid or expired link"
+        )
 
     attachment = (
         await db.execute(select(Attachment).where(Attachment.uuid == attachment_uuid))
     ).scalar_one_or_none()
     if attachment is None or (variant == "thumb" and not attachment.has_thumbnail):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attachment not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Attachment not found"
+        )
     is_thumb = variant == "thumb"
     storage_key, kind, size = attachment.storage_key, attachment.kind, attachment.size
     mime_type, file_name = attachment.mime_type, attachment.file_name
     # Отдача большого файла может идти минуты, держать всё это время соединение с БД незачем
     await db.close()
 
-    chunks = iter_decrypted(storage_key, thumb=is_thumb)
-    # Первый кусок читаем заранее: если файла нет или он испорчен, клиент получит нормальный
-    # код ошибки, а не оборванный ответ 200
     try:
+        stream = await open_encrypted_stream(storage_key, thumb=is_thumb)
+        resources.callback(stream.close)
+        chunks = iter_decrypted_stream(stream)
         first = await run_in_threadpool(next, chunks)
+
     except FileNotFoundError:
-        logger.error("Attachment %s: file is missing on disk", attachment_uuid)
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attachment not found")
+        logger.error("Attachment %s: object is missing in S3", attachment_uuid)
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Attachment not found"
+        )
     except CorruptedFileError:
         logger.exception("Attachment %s: file is corrupted", attachment_uuid)
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Attachment is unavailable"
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Attachment is unavailable",
         )
 
     headers = {
@@ -211,10 +230,14 @@ async def download_attachment(
         media_type = "image/webp"
     else:
         # Обычные файлы только скачиваются, браузер не открывает их на нашем домене
-        headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(file_name)}"
+        headers["Content-Disposition"] = (
+            f"attachment; filename*=UTF-8''{quote(file_name)}"
+        )
         media_type = mime_type
     if not is_thumb:
         # Размер превью не храним, а у полного файла он точный: браузер покажет прогресс загрузки
         headers["Content-Length"] = str(size)
 
-    return StreamingResponse(itertools.chain([first], chunks), media_type=media_type, headers=headers)
+    return StreamingResponse(
+        itertools.chain([first], chunks), media_type=media_type, headers=headers
+    )

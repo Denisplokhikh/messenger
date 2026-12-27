@@ -195,9 +195,11 @@ class EncryptedWriter:
                 self._part.unlink(missing_ok=True)
 
 
-def write_encrypted(storage_key: str, data: bytes, thumb: bool = False) -> None:
+def write_encrypted(
+    storage_key: str, data: bytes, thumb: bool = False, *, directory: Path | None = None
+) -> None:
     """Для данных, которые и так целиком в памяти, например пережатой картинки и превью."""
-    with EncryptedWriter(storage_key, thumb) as writer:
+    with EncryptedWriter(storage_key, thumb, directory=directory) as writer:
         writer.write(data)
 
 
@@ -219,7 +221,7 @@ def delete_files(storage_key: str) -> None:
 
 
 async def delete_s3_files(storage_key: str, has_thumbnail: bool) -> None:
-    """При откате пытаемся удалить каждый объект, даже если удаление предыдущего не удалось."""
+    """Пытаемся удалить каждый объект, даже если удаление предыдущего не удалось."""
     keys = [object_key(storage_key)]
     if has_thumbnail:
         keys.append(object_key(storage_key, thumb=True))
@@ -231,14 +233,10 @@ async def delete_s3_files(storage_key: str, has_thumbnail: bool) -> None:
             logger.exception("Failed to delete S3 object %s", key)
 
 
-def delete_many(storage_keys: Iterable[str]) -> None:
-    """Удаляет файлы пачкой, не падая на первом проблемном.
+async def open_encrypted_stream(storage_key: str, thumb: bool = False):
+    return await s3_storage.download_file(object_key(storage_key, thumb))
 
-    Синхронная и «best effort»: вызывается после коммита БД, когда строк уже нет,
-    и потеря одного файла не должна мешать удалить остальные.
-    """
-    for key in storage_keys:
-        try:
-            delete_files(key)
-        except (OSError, ValueError):
-            logger.exception("Failed to delete attachment files %s", key)
+
+async def delete_many(storage_keys: Iterable[tuple[str, bool]]) -> None:
+    for key, has_thumbnail in storage_keys:
+        await delete_s3_files(key, has_thumbnail)

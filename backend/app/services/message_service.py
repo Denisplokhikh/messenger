@@ -4,7 +4,6 @@ import uuid
 from collections.abc import Sequence
 from typing import Annotated
 from fastapi import Depends, HTTPException, status
-from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -278,7 +277,7 @@ class MessageService:
             # Повторное удаление — не ошибка: клиент мог не получить ответ и повторить
             return
 
-        storage_keys = [a.storage_key for a in message.attachments]
+        storage_keys = [(a.storage_key, a.has_thumbnail) for a in message.attachments]
         deleted_at = _now()
 
         # Шифротекст и имена файлов стираются физически: «удалено» не должно означать «спрятано»
@@ -294,7 +293,7 @@ class MessageService:
 
         # Файлы — после commit: если база откатится, они ещё нужны
         if storage_keys:
-            await run_in_threadpool(delete_many, storage_keys)
+            await delete_many(storage_keys)
 
         event = WSMessageDeletedEvent(
             message_id=message.id, chat_id=chat_uuid, deleted_at=deleted_at

@@ -5,7 +5,7 @@ from functools import cache
 from typing import BinaryIO
 
 import boto3
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, NoCredentialsError
 from botocore.response import StreamingBody
 
 from app.config import settings
@@ -14,7 +14,7 @@ from app.config import settings
 @cache
 def _client():
     if not (settings.S3_BUCKET and settings.S3_ACCESS_KEY_ID and settings.S3_SECRET_ACCESS_KEY):
-        raise RuntimeError("Set S3_BUCKET, S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY")
+        raise NoCredentialsError()
     return boto3.session.Session().client(
         "s3",
         endpoint_url=settings.S3_ENDPOINT_URL,

@@ -37,17 +37,27 @@
 
 ```mermaid
 flowchart TD
-    Browser[Браузер] -->|HTTPS / WSS| Proxy[Внешний прокси Coolify]
-    Proxy -->|frontend:80| Nginx[Nginx: статика и обратный прокси]
-    Nginx -->|/api/ и /media/| Backend[FastAPI + Uvicorn]
-    Backend --> DB[(PostgreSQL)]
-    Backend <--> Redis[(Redis Pub/Sub)]
-    Backend --> S3[Yandex Object Storage]
+    Client[React Web Client] <-->|HTTPS / WSS| Proxy[Coolify Reverse Proxy]
+
+    subgraph Docker[Docker Compose]
+        Nginx[Nginx · Static Files / Reverse Proxy]
+        subgraph Backend[FastAPI · Uvicorn]
+            W1[Worker 1]
+            W2[Worker 2]
+        end
+        Nginx <-->|REST / WebSocket| Backend
+        W1 <--> Redis[(Redis Pub/Sub)]
+        W2 <--> Redis
+        Backend <--> DB[(PostgreSQL)]
+    end
+
+    Proxy <-->|HTTP / WS| Nginx
+    Backend <-->|S3 API| S3[Yandex Object Storage]
 ```
 
 ### Доставка событий
 
-Каждый воркер Uvicorn обслуживает свои WebSocket-соединения. Если собеседники подключены к разным воркерам, [Redis Pub/Sub](backend/app/services/event_bus.py) передаёт событие между ними. Каждый воркер отправляет его только тем получателям, которые подключены к нему.
+Каждый воркер Uvicorn видит только свои WebSocket-соединения. Например, первый воркер [сохраняет сообщение](backend/app/services/message_service.py) в PostgreSQL и публикует событие в [Redis Pub/Sub](backend/app/services/event_bus.py). Если получатель подключён ко второму воркеру, тот получает событие и отправляет сообщение по WebSocket.
 
 При недоступности Redis рассылка ограничена текущим воркером. Подписка восстанавливается автоматически, но пропущенные события Redis не воспроизводит. История переписки хранится в PostgreSQL и загружается с помощью курсорной пагинации.
 

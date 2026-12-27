@@ -39,7 +39,9 @@ class CorruptedFileError(Exception):
 def _load_cipher(raw_key: str) -> AESGCM:
     key = base64.urlsafe_b64decode(raw_key)
     if len(key) != 32:
-        raise ValueError("ATTACHMENT_ENCRYPTION_KEY must be 32 bytes encoded in urlsafe base64")
+        raise ValueError(
+            "ATTACHMENT_ENCRYPTION_KEY must be 32 bytes encoded in urlsafe base64"
+        )
     return AESGCM(key)
 
 
@@ -50,6 +52,42 @@ _aesgcm = _load_cipher(settings.ATTACHMENT_ENCRYPTION_KEY)
 def _nonce(prefix: bytes, index: int) -> bytes:
     # Префикс уникален для файла, счётчик — для куска: пара (ключ, nonce) никогда не повторяется
     return prefix + index.to_bytes(4, "big")
+
+
+def _read_exact(stream, size: int) -> bytes:
+    buf = bytearray()
+
+    while len(buf) < size:
+        part = stream.read(size - len(buf))
+        if not part:
+            break
+        buf += part
+
+    return bytes(buf)
+
+
+def iter_decrypted_stream(stream) -> Iterator[bytes]:
+    header = _read_exact(stream, HEADER_SIZE)
+    if len(header) != HEADER_SIZE or not header.startswith(MAGIC + VERSION):
+        raise CorruptedFileError("bad header")
+    prefix = header[len(MAGIC) + len(VERSION) :]
+
+    index = 0
+    current = _read_exact(stream, ENCRYPTED_CHUNK_SIZE)
+    while True:
+        following = _read_exact(stream, ENCRYPTED_CHUNK_SIZE)
+        last = not following
+        try:
+            plain = _aesgcm.decrypt(
+                _nonce(prefix, index), current, _aad(header, index, last)
+            )
+        except InvalidTag as e:
+            raise CorruptedFileError(f"chunk {index} failed authentication") from e
+        yield plain
+        if last:
+            return
+        current = following
+        index += 1
 
 
 def _aad(header: bytes, index: int, last: bool) -> bytes:
@@ -70,7 +108,9 @@ def _relative_path(storage_key: str, thumb: bool) -> Path:
     return Path(storage_key[:2]) / name
 
 
-def path_for(storage_key: str, thumb: bool = False, *, directory: Path | None = None) -> Path:
+def path_for(
+    storage_key: str, thumb: bool = False, *, directory: Path | None = None
+) -> Path:
     root = settings.ATTACHMENTS_DIR if directory is None else directory
     return root / _relative_path(storage_key, thumb)
 
@@ -79,7 +119,9 @@ def object_key(storage_key: str, thumb: bool = False) -> str:
     return "attachments/" + _relative_path(storage_key, thumb).as_posix()
 
 
-async def upload_encrypted(storage_key: str, thumb: bool = False, *, directory: Path | None = None) -> None:
+async def upload_encrypted(
+    storage_key: str, thumb: bool = False, *, directory: Path | None = None
+) -> None:
     """Загружает готовый зашифрованный файл. Локальной копией управляет вызывающий код."""
     path = path_for(storage_key, thumb, directory=directory)
     with path.open("rb") as stream:
@@ -97,7 +139,9 @@ class EncryptedWriter:
     Синхронный — из async-кода вызывать через run_in_threadpool.
     """
 
-    def __init__(self, storage_key: str, thumb: bool = False, *, directory: Path | None = None):
+    def __init__(
+        self, storage_key: str, thumb: bool = False, *, directory: Path | None = None
+    ):
         # Для S3 вызывающий код держит TemporaryDirectory открытой до завершения загрузки.
         self._final = path_for(storage_key, thumb, directory=directory)
         self._part = self._final.with_name(self._final.name + ".part")
@@ -120,13 +164,17 @@ class EncryptedWriter:
         # а это станет известно только в __exit__
         offset = 0
         while len(self._buffer) - offset > CHUNK_SIZE:
-            self._write_chunk(bytes(self._buffer[offset:offset + CHUNK_SIZE]), last=False)
+            self._write_chunk(
+                bytes(self._buffer[offset : offset + CHUNK_SIZE]), last=False
+            )
             offset += CHUNK_SIZE
         del self._buffer[:offset]
 
     def _write_chunk(self, chunk: bytes, last: bool) -> None:
         nonce = _nonce(self._prefix, self._index)
-        self._file.write(_aesgcm.encrypt(nonce, chunk, _aad(self._header, self._index, last)))
+        self._file.write(
+            _aesgcm.encrypt(nonce, chunk, _aad(self._header, self._index, last))
+        )
         self._index += 1
 
     def __exit__(self, exc_type, exc, tb) -> None:
@@ -161,27 +209,8 @@ def iter_decrypted(storage_key: str, thumb: bool = False) -> Iterator[bytes]:
     клиент получит оборванный ответ, а не испорченные данные.
     Синхронный генератор: StreamingResponse сам перебирает такие в threadpool.
     """
-    with open(path_for(storage_key, thumb), "rb") as f:
-        header = f.read(HEADER_SIZE)
-        if len(header) != HEADER_SIZE or not header.startswith(MAGIC + VERSION):
-            raise CorruptedFileError("bad header")
-        prefix = header[len(MAGIC) + len(VERSION):]
-
-        index = 0
-        current = f.read(ENCRYPTED_CHUNK_SIZE)
-        while True:
-            # Читаем на кусок вперёд: последний он или нет, видно только по концу файла
-            following = f.read(ENCRYPTED_CHUNK_SIZE)
-            last = not following
-            try:
-                plain = _aesgcm.decrypt(_nonce(prefix, index), current, _aad(header, index, last))
-            except InvalidTag as e:
-                raise CorruptedFileError(f"chunk {index} failed authentication") from e
-            yield plain
-            if last:
-                return
-            current = following
-            index += 1
+    with open(path_for(storage_key, thumb), "rb") as stream:
+        yield from iter_decrypted_stream(stream)
 
 
 def delete_files(storage_key: str) -> None:
@@ -213,4 +242,3 @@ def delete_many(storage_keys: Iterable[str]) -> None:
             delete_files(key)
         except (OSError, ValueError):
             logger.exception("Failed to delete attachment files %s", key)
-

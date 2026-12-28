@@ -1,5 +1,5 @@
 import httpx
-from fastapi import HTTPException, status
+from fastapi import HTTPException, Request, status
 
 from app.config import settings
 
@@ -72,3 +72,7 @@ class AIService:
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="Invalid AI provider response",
             )
+
+
+def get_ai_service(request: Request) -> AIService:
+    return AIService(request.app.state.ai_client)

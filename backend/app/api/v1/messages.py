@@ -11,6 +11,7 @@ from app.schemas.message import (
     MessageResponse,
     MessageSummary,
 )
+from app.services.ai_service import AIService, get_ai_service
 from app.services.message_service import MessageService, get_message_service
 
 router = APIRouter(prefix="/chats/{chat_uuid}/messages", tags=["Messages"])
@@ -82,8 +83,12 @@ async def summarize_message(
     message_id: Annotated[int, Path(ge=1)],
     current_user: Annotated[User, Depends(get_current_active_user)],
     message_service: Annotated[MessageService, Depends(get_message_service)],
+    ai_service: Annotated[AIService, Depends(get_ai_service)],
 ):
     """Краткий пересказ сообщения в чате."""
     return await message_service.summarize_message(
-        chat_uuid=chat_uuid, message_id=message_id, user=current_user
+        chat_uuid=chat_uuid,
+        message_id=message_id,
+        user=current_user,
+        ai_service=ai_service,
     )

@@ -25,6 +25,7 @@ from app.schemas.ws import (
     WSTypingEvent,
 )
 from app.services import event_bus
+from app.services.ai_service import AIService
 from app.services.attachment_storage import delete_many
 
 logger = logging.getLogger(__name__)
@@ -286,6 +287,7 @@ class MessageService:
         chat_uuid: uuid.UUID,
         message_id: int,
         user: User,
+        ai_service: AIService,
     ) -> MessageSummary:
         """Краткий пересказ текстового сообщения из доступного пользователю чата."""
         message, _ = await self._get_message_for_participant(
@@ -301,11 +303,8 @@ class MessageService:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Message has no text to summarize",
             )
-
-        raise HTTPException(
-            status_code=status.HTTP_501_NOT_IMPLEMENTED,
-            detail="Message summarization is not implemented yet",
-        )
+        summary = await ai_service.summarize(message.content)
+        return MessageSummary(message_id=message.id, summary=summary)
 
     async def delete_message(
         self, chat_uuid: uuid.UUID, message_id: int, user: User

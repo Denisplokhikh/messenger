@@ -1,7 +1,11 @@
+import logging
+
 import httpx
 from fastapi import HTTPException, Request, status
 
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 
 class AIService:
@@ -39,7 +43,6 @@ class AIService:
                             "content": content,
                         },
                     ],
-                    "max_tokens": 400,
                 },
                 timeout=settings.AI_TIMEOUT_SECONDS,
             )
@@ -57,7 +60,8 @@ class AIService:
                 status_code=status.HTTP_504_GATEWAY_TIMEOUT,
                 detail="AI service timeout",
             )
-        except httpx.HTTPStatusError:
+        except httpx.HTTPStatusError as exc:
+            logger.error("AI provider returned HTTP %s", exc.response.status_code)
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="AI provider returned an error",

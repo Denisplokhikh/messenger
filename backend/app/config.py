@@ -25,8 +25,8 @@ class Settings(BaseSettings):
 
     # AI
     AI_API_KEY: str = ""
-    AI_BASE_URL: str = "https://opencode.ai/inference/go/openai/v1"
-    AI_MODEL: str = "deepseek-v4.1-flash"
+    AI_BASE_URL: str = "https://api.teamorouter.com/v1"
+    AI_MODEL: str = "gpt-6-luna"
     AI_TIMEOUT_SECONDS: float = 30.0
 
     # Тесты используют один движок сразу в нескольких event loop'ах (pytest-asyncio и

@@ -4,12 +4,15 @@ import uuid
 from collections.abc import Sequence
 from typing import Annotated
 
+from cryptography.fernet import InvalidToken
 from fastapi import Depends, HTTPException, status
+from redis.exceptions import RedisError
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import get_db
+from app.config import settings
 from app.models.attachment import Attachment
 from app.models.chat import Chat
 from app.models.chat_participant import ChatParticipant
@@ -27,6 +30,9 @@ from app.schemas.ws import (
 from app.services import event_bus
 from app.services.ai_service import AIService
 from app.services.attachment_storage import delete_many
+from app.utils.security import decrypt_text, encrypt_text
+
+SUMMARY_TTL_SECONDS = 24 * 60 * 60
 
 logger = logging.getLogger(__name__)
 
@@ -303,8 +309,30 @@ class MessageService:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Message has no text to summarize",
             )
-        summary = await ai_service.summarize(message.content)
-        return MessageSummary(message_id=message.id, summary=summary)
+
+        # Версия в ключе не даёт позднему ответу ИИ затереть пересказ новой редакции.
+        version = message.edited_at.isoformat() if message.edited_at else "original"
+        key = f"ai:summary:{chat_uuid}:{message.id}:{version}:{settings.AI_MODEL}"
+        content = message.content
+        await self.db.close()
+
+        try:
+            cached = await event_bus.redis_client.get(key)
+            if cached:
+                return MessageSummary(
+                    message_id=message_id, summary=decrypt_text(cached)
+                )
+        except (RedisError, InvalidToken, UnicodeError):
+            logger.warning("Could not read cached AI summary")
+
+        summary = await ai_service.summarize(content)
+        try:
+            await event_bus.redis_client.set(
+                key, encrypt_text(summary), ex=SUMMARY_TTL_SECONDS
+            )
+        except RedisError:
+            logger.warning("Could not cache AI summary")
+        return MessageSummary(message_id=message_id, summary=summary)
 
     async def delete_message(
         self, chat_uuid: uuid.UUID, message_id: int, user: User

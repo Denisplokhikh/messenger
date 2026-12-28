@@ -70,25 +70,23 @@ export function plural(n, [one, few, many]) {
   return many;
 }
 
-// Сервер принимает сообщения до 1000 символов — длинный текст режем на куски,
-// стараясь резать по переносу строки или пробелу
-export function splitTextIntoChunks(text, maxLength = 1000) {
+// Считаем кодовые точки, как Pydantic: обычный эмодзи может занимать две единицы UTF-16.
+export function splitTextIntoChunks(text, maxLength = 6000) {
   const chunks = [];
-  let remaining = text.trim();
+  const chars = Array.from(text.trim());
+  let start = 0;
 
-  while (remaining.length > maxLength) {
-    let splitIndex = remaining.lastIndexOf("\n", maxLength);
-    if (splitIndex === -1 || splitIndex < maxLength * 0.7) {
-      splitIndex = remaining.lastIndexOf(" ", maxLength);
-    }
-    if (splitIndex === -1 || splitIndex < maxLength * 0.5) {
-      splitIndex = maxLength;
-    }
-    chunks.push(remaining.slice(0, splitIndex).trim());
-    remaining = remaining.slice(splitIndex).trim();
+  while (chars.length - start > maxLength) {
+    const window = chars.slice(start, start + maxLength + 1);
+    let splitIndex = window.lastIndexOf("\n");
+    if (splitIndex < maxLength * 0.7) splitIndex = window.lastIndexOf(" ");
+    if (splitIndex < maxLength * 0.5) splitIndex = maxLength;
+    chunks.push(window.slice(0, splitIndex).join("").trim());
+    start += splitIndex;
+    while (start < chars.length && !chars[start].trim()) start++;
   }
 
-  if (remaining.length > 0) chunks.push(remaining);
+  if (start < chars.length) chunks.push(chars.slice(start).join(""));
   return chunks;
 }
 

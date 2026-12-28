@@ -1,8 +1,9 @@
-from datetime import timedelta
 import json
+from datetime import timedelta
+
 import pytest
-from httpx import AsyncClient
 from fastapi.testclient import TestClient
+from httpx import AsyncClient
 
 from app.services.connection_manager import manager
 from app.utils.security import create_access_token
@@ -13,14 +14,22 @@ async def test_register_with_short_or_empty_password(client: AsyncClient):
     # Пустой пароль
     resp_empty = await client.post(
         "/api/v1/auth/register",
-        json={"username": "short_pwd_user", "email": "short@example.com", "password": ""},
+        json={
+            "username": "short_pwd_user",
+            "email": "short@example.com",
+            "password": "",
+        },
     )
     assert resp_empty.status_code == 422  # Ошибка валидации Pydantic
 
     # Слишком короткий пароль (меньше 6 символов)
     resp_short = await client.post(
         "/api/v1/auth/register",
-        json={"username": "short_pwd_user2", "email": "short2@example.com", "password": "123"},
+        json={
+            "username": "short_pwd_user2",
+            "email": "short2@example.com",
+            "password": "123",
+        },
     )
     assert resp_short.status_code == 422
 
@@ -82,8 +91,7 @@ async def test_message_oversized_rejected(client: AsyncClient, create_user):
     assert chat_resp.status_code == 200
     chat_id = chat_resp.json()["id"]
 
-    # Генерируем гигантский текст в 50 000 символов (лимит 1000)
-    huge_content = "A" * 50000
+    huge_content = "A" * 6001
 
     resp = await client.post(
         f"/api/v1/chats/{chat_id}/messages",
@@ -97,6 +105,7 @@ async def test_message_oversized_rejected(client: AsyncClient, create_user):
 # 5. А если разорвать соединение WebSocket во время работы?
 def test_websocket_sudden_disconnect_cleanup(sync_client: TestClient):
     import uuid
+
     uid = uuid.uuid4().hex[:8]
     u_data = {
         "username": f"ws_user_{uid}",

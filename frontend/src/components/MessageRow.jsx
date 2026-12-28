@@ -1,4 +1,6 @@
-import { memo } from "react";
+import { memo, useState } from "react";
+import { api } from "../api/client";
+import { Spinner } from "./ui";
 import { Link } from "react-router-dom";
 import { isTouchOnly } from "../lib/device";
 import { formatTime } from "../lib/format";
@@ -71,7 +73,9 @@ function MessageRow({ msg, quoteName, name, username, avatarUrl, isMe, grouped, 
             </p>
           ) : (
             <>
-              {msg.content && (
+              {msg.content && !msg.status && Array.from(msg.content).length >= 150 ? (
+                <SummaryText key={msg.edited_at ?? msg.created_at} msg={msg} grouped={grouped} />
+              ) : msg.content && (
                 <p
                   className={`text-sm leading-6 break-words whitespace-pre-wrap ${
                     msg.status === "failed" ? "text-red-600 dark:text-red-400" : "text-zinc-800 dark:text-zinc-200"
@@ -97,6 +101,51 @@ function MessageRow({ msg, quoteName, name, username, avatarUrl, isMe, grouped, 
         <RowActions msg={msg} canModify={canModify} />
       )}
     </div>
+  );
+}
+
+function SummaryText({ msg, grouped }) {
+  const [summary, setSummary] = useState("");
+  const [showSummary, setShowSummary] = useState(false);
+  const [loading, setLoading] = useState(false);
+
+  async function toggle() {
+    if (summary) {
+      setShowSummary(!showSummary);
+      return;
+    }
+    setLoading(true);
+    try {
+      const result = await api.summarizeMessage(msg.chat_id, msg.id);
+      setSummary(result.summary);
+      setShowSummary(true);
+    } catch {
+      toast.error("Не удалось получить пересказ. Попробуйте ещё раз.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <>
+      <div aria-live="polite" className={showSummary ? "mt-1 border-l-2 border-accent pl-3" : ""}>
+        {showSummary && <span className="text-xs font-semibold text-accent-text">✦ Пересказ ИИ</span>}
+        <p className="text-sm leading-6 break-words whitespace-pre-wrap text-zinc-800 dark:text-zinc-200">
+          {showSummary ? summary : msg.content}
+          {!showSummary && grouped && msg.edited_at && <> <EditedMark /></>}
+        </p>
+      </div>
+      <button
+        type="button"
+        disabled={loading}
+        onClick={toggle}
+        title={showSummary ? "Показать исходный текст" : "Краткий пересказ через внешний ИИ-сервис"}
+        className="inline-flex min-h-9 items-center gap-1.5 rounded text-xs font-medium text-accent-text hover:underline focus-visible:outline-2 disabled:cursor-wait md:min-h-7"
+      >
+        {loading ? <Spinner /> : <span aria-hidden="true">{showSummary ? "↩" : "✦"}</span>}
+        {loading ? "Генерация…" : showSummary ? "Показать оригинал" : "Кратко"}
+      </button>
+    </>
   );
 }
 

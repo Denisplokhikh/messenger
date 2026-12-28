@@ -15,7 +15,7 @@ from app.config import settings
 from app.schemas.attachment import AttachmentResponse
 from app.schemas.user import UserPublicResponse
 
-MessageContent = Annotated[str, Field(min_length=1, max_length=1000)]
+MessageContent = Annotated[str, Field(min_length=1, max_length=6000)]
 
 
 class MessageReplyPreview(BaseModel):

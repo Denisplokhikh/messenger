@@ -145,6 +145,12 @@ export const api = {
       error: "Не удалось изменить сообщение",
     }),
 
+  summarizeMessage: (chatId, messageId) =>
+    request(`/chats/${chatId}/messages/${messageId}/summarize`, {
+      method: "POST",
+      error: "Не удалось получить пересказ",
+    }),
+
   deleteMessage: (chatId, messageId) =>
     request(`/chats/${chatId}/messages/${messageId}`, {
       method: "DELETE",

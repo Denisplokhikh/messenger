@@ -1,10 +1,16 @@
 import uuid
 from typing import Annotated
+
 from fastapi import APIRouter, Depends, Path, Query, status
 
 from app.api.deps import get_current_active_user
 from app.models.user import User
-from app.schemas.message import MessageCreate, MessageEdit, MessageResponse
+from app.schemas.message import (
+    MessageCreate,
+    MessageEdit,
+    MessageResponse,
+    MessageSummary,
+)
 from app.services.message_service import MessageService, get_message_service
 
 router = APIRouter(prefix="/chats/{chat_uuid}/messages", tags=["Messages"])
@@ -50,7 +56,10 @@ async def edit_message(
 ):
     """Правка своего сообщения. Автор получает новое тело, остальные — событие по WebSocket."""
     return await message_service.edit_message(
-        chat_uuid=chat_uuid, message_id=message_id, user=current_user, content=payload.content
+        chat_uuid=chat_uuid,
+        message_id=message_id,
+        user=current_user,
+        content=payload.content,
     )
 
 
@@ -63,5 +72,18 @@ async def delete_message(
 ):
     """Удаление своего сообщения. Идемпотентно: повторный вызов тоже 204."""
     await message_service.delete_message(
+        chat_uuid=chat_uuid, message_id=message_id, user=current_user
+    )
+
+
+@router.post("/{message_id}/summarize", response_model=MessageSummary)
+async def summarize_message(
+    chat_uuid: uuid.UUID,
+    message_id: Annotated[int, Path(ge=1)],
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    message_service: Annotated[MessageService, Depends(get_message_service)],
+):
+    """Краткий пересказ сообщения в чате."""
+    return await message_service.summarize_message(
         chat_uuid=chat_uuid, message_id=message_id, user=current_user
     )

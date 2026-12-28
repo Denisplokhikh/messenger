@@ -3,6 +3,7 @@ import logging
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
+import httpx
 from alembic.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import FastAPI, HTTPException, Request, status
@@ -49,16 +50,19 @@ async def lifespan(app: FastAPI):
     if settings.MIGRATE_ON_STARTUP:
         await _apply_migrations()
 
-    await event_bus.start()
-    cleanup_task = asyncio.create_task(run_cleanup_loop())
-    yield
-    cleanup_task.cancel()
-    with suppress(asyncio.CancelledError):
-        await cleanup_task
+    async with httpx.AsyncClient() as client:
+        app.state.ai_client = client
+        await event_bus.start()
+        cleanup_task = asyncio.create_task(run_cleanup_loop())
+        try:
+            yield
+        finally:
+            cleanup_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await cleanup_task
 
-    await event_bus.stop()
-    await engine.dispose()
-    # Запуск приложения
+            await event_bus.stop()
+            await engine.dispose()
 
 
 app = FastAPI(
@@ -122,7 +126,9 @@ async def get_avatar(filename: str):
         data = await read_avatar(filename)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Avatar not found")
-    return Response(data, media_type="image/webp", headers={"X-Content-Type-Options": "nosniff"})
+    return Response(
+        data, media_type="image/webp", headers={"X-Content-Type-Options": "nosniff"}
+    )
 
 
 # Ассеты Vite: в имени файла есть хеш, поэтому их можно кешировать надолго

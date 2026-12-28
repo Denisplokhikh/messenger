@@ -23,6 +23,12 @@ class Settings(BaseSettings):
     S3_ACCESS_KEY_ID: str = ""
     S3_SECRET_ACCESS_KEY: str = ""
 
+    # AI
+    AI_API_KEY: str = ""
+    AI_BASE_URL: str = "https://opencode.ai/inference/go/openai/v1"
+    AI_MODEL: str = "deepseek-v4.1-flash"
+    AI_TIMEOUT_SECONDS: float = 30.0
+
     # Тесты используют один движок сразу в нескольких event loop'ах (pytest-asyncio и
     # поток TestClient), а пул соединений между loop'ами шарить нельзя — см. app/database.py
     TESTING: bool = False
@@ -42,9 +48,7 @@ class Settings(BaseSettings):
     ATTACHMENTS_DIR: Path = Path(__file__).resolve().parent.parent / "attachments"
 
     model_config = SettingsConfigDict(
-        env_file=".env",
-        env_file_encoding="utf-8",
-        extra="ignore"
+        env_file=".env", env_file_encoding="utf-8", extra="ignore"
     )
 
     @property

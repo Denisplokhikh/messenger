@@ -1,7 +1,16 @@
 import datetime
 import uuid
 from typing import Annotated
-from pydantic import AliasPath, BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from pydantic import (
+    AliasPath,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
+
 from app.config import settings
 from app.schemas.attachment import AttachmentResponse
 from app.schemas.user import UserPublicResponse
@@ -15,6 +24,7 @@ class MessageReplyPreview(BaseModel):
     Только то, что нужно нарисовать в плашке: кто и что написал. Полное сообщение
     клиент при необходимости найдёт в ленте по id.
     """
+
     id: int
     sender_id: uuid.UUID = Field(validation_alias=AliasPath("sender", "uuid"))
     sender_username: str = Field(validation_alias=AliasPath("sender", "username"))
@@ -26,6 +36,7 @@ class MessageReplyPreview(BaseModel):
 
 class MessageInput(BaseModel):
     """Общие поля отправки для HTTP и WebSocket: текст, вложения или и то и другое."""
+
     content: MessageContent | None = None
     # uuid из ответов POST /attachments
     attachment_ids: list[uuid.UUID] = Field(
@@ -55,6 +66,7 @@ class MessageCreate(MessageInput):
 
 class MessageEdit(BaseModel):
     """Правка сообщения: меняется только текст, вложения остаются прежними."""
+
     content: MessageContent
 
     @field_validator("content", mode="before")
@@ -84,3 +96,8 @@ class MessageResponse(BaseModel):
     attachments: list[AttachmentResponse] = []
     reply_to: MessageReplyPreview | None = None
     model_config = ConfigDict(from_attributes=True)
+
+
+class MessageSummary(BaseModel):
+    message_id: int
+    summary: str

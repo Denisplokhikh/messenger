@@ -1,4 +1,5 @@
 from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -6,8 +7,8 @@ from sqlalchemy.orm import selectinload
 
 from app.api.deps import get_current_active_user, get_db
 from app.models.chat import Chat
-from app.models.message import Message
 from app.models.chat_participant import ChatParticipant
+from app.models.message import Message
 from app.models.user import User
 from app.schemas.chat import ChatCreateDirect, ChatCreateGroup, ChatResponse
 
@@ -30,7 +31,9 @@ async def create_or_get_direct_chat(
     rec_res = await db.execute(select(User).where(User.uuid == payload.recipient_id))
     recipient = rec_res.scalar_one_or_none()
     if not recipient:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Recipient not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Recipient not found"
+        )
 
     # Find existing direct chat between these two users
     stmt = (
@@ -40,9 +43,7 @@ async def create_or_get_direct_chat(
         .where(ChatParticipant.user_id.in_([current_user.id, recipient.id]))
         .group_by(Chat.id)
         .having(func.count(ChatParticipant.id) == 2)
-        .options(
-            selectinload(Chat.participants).selectinload(ChatParticipant.user)
-        )
+        .options(selectinload(Chat.participants).selectinload(ChatParticipant.user))
     )
     result = await db.execute(stmt)
     existing_chat = result.scalar_one_or_none()
@@ -81,7 +82,9 @@ async def create_group_chat(
     res = await db.execute(select(User.id).where(User.uuid.in_(member_uuids)))
     all_member_ids = set(res.scalars().all())
     if len(all_member_ids) != len(member_uuids):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Participant not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Participant not found"
+        )
     all_member_ids.add(current_user.id)
 
     if len(all_member_ids) < 2:
@@ -122,11 +125,11 @@ async def get_my_chats(
         .order_by(Chat.updated_at.desc())
     )
     res = await db.execute(stmt)
-    
+
     chats = res.scalars().all()
     if not chats:
         return chats
-    
+
     stmt = (
         select(Message)
         .where(Message.chat_id.in_([chat.id for chat in chats]))
@@ -141,7 +144,7 @@ async def get_my_chats(
         )
     )
     result = await db.execute(stmt)
-    last_msgs = result.scalars().all() 
+    last_msgs = result.scalars().all()
 
     # У Chat нет такого атрибута в модели — проставляем вручную, Pydantic прочитает его при сериализации
     last_by_chat = {msg.chat_id: msg for msg in last_msgs}

@@ -3,6 +3,7 @@ import logging
 import uuid
 from collections.abc import Sequence
 from typing import Annotated
+
 from fastapi import Depends, HTTPException, status
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,11 +15,8 @@ from app.models.chat import Chat
 from app.models.chat_participant import ChatParticipant
 from app.models.message import Message
 from app.models.user import User
-from app.services.attachment_storage import delete_many
-
-from app.services import event_bus
 from app.schemas.attachment import AttachmentResponse
-from app.schemas.message import MessageReplyPreview
+from app.schemas.message import MessageReplyPreview, MessageSummary
 from app.schemas.ws import (
     WSMessageDeletedEvent,
     WSMessageEditedEvent,
@@ -26,6 +24,8 @@ from app.schemas.ws import (
     WSNewMessageEvent,
     WSTypingEvent,
 )
+from app.services import event_bus
+from app.services.attachment_storage import delete_many
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +52,9 @@ class MessageService:
     def __init__(self, db: AsyncSession):
         self.db = db
 
-    async def _get_chat_for_participant(self, chat_uuid: uuid.UUID, user_id: int) -> Chat:
+    async def _get_chat_for_participant(
+        self, chat_uuid: uuid.UUID, user_id: int
+    ) -> Chat:
         """Чат по публичному uuid, если пользователь в нём состоит, иначе 404.
 
         Для чужого и несуществующего чата ответ одинаковый — нельзя узнать, существует ли чат.
@@ -93,20 +95,24 @@ class MessageService:
             )
         return message
 
-    async def _get_own_message(
-        self, chat_uuid: uuid.UUID, message_id: int, user_id: int, action: str
+    async def _get_message_for_participant(
+        self, chat_uuid: uuid.UUID, message_id: int, user_id: int
     ) -> tuple[Message, Chat]:
-        """Сообщение из чата, доступного пользователю. Править и удалять может только автор.
-
-        Несуществующее сообщение и сообщение из чужого чата неразличимы (404),
-        чтобы нельзя было перебором узнать, что где лежит.
-        """
+        """Для отсутствующего сообщения и сообщения из другого чата возвращаем одинаковый 404."""
         chat = await self._get_chat_for_participant(chat_uuid, user_id)
         message = await self._get_message(message_id)
         if message.chat_id != chat.id:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Message not found"
             )
+        return message, chat
+
+    async def _get_own_message(
+        self, chat_uuid: uuid.UUID, message_id: int, user_id: int, action: str
+    ) -> tuple[Message, Chat]:
+        message, chat = await self._get_message_for_participant(
+            chat_uuid, message_id, user_id
+        )
         if message.sender_id != user_id:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -154,7 +160,9 @@ class MessageService:
 
         Удалённое сообщение тоже допустимо: клиент покажет в цитате «Сообщение удалено».
         """
-        stmt = select(Message.id).where(Message.id == reply_to_id, Message.chat_id == chat_id)
+        stmt = select(Message.id).where(
+            Message.id == reply_to_id, Message.chat_id == chat_id
+        )
         if (await self.db.execute(stmt)).scalar_one_or_none() is None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -162,7 +170,11 @@ class MessageService:
             )
 
     async def get_chat_messages(
-        self, chat_uuid: uuid.UUID, user_id: int, limit: int = 50, before_id: int | None = None,
+        self,
+        chat_uuid: uuid.UUID,
+        user_id: int,
+        limit: int = 50,
+        before_id: int | None = None,
     ) -> list[Message]:
         chat = await self._get_chat_for_participant(chat_uuid, user_id)
 
@@ -226,7 +238,9 @@ class MessageService:
                 sender_username=sender.username,
                 content=message.content,
                 created_at=message.created_at,
-                attachments=[AttachmentResponse.model_validate(a) for a in message.attachments],
+                attachments=[
+                    AttachmentResponse.model_validate(a) for a in message.attachments
+                ],
                 reply_to=self._reply_preview(message),
             )
         )
@@ -241,7 +255,9 @@ class MessageService:
         Вложения не редактируются: иначе пришлось бы разбираться с осиротевшими файлами
         и с тем, что делать, если файл уже скачали.
         """
-        message, chat = await self._get_own_message(chat_uuid, message_id, user.id, "edit")
+        message, chat = await self._get_own_message(
+            chat_uuid, message_id, user.id, "edit"
+        )
         if message.deleted_at is not None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -265,14 +281,44 @@ class MessageService:
         )
         return message
 
-    async def delete_message(self, chat_uuid: uuid.UUID, message_id: int, user: User) -> None:
+    async def summarize_message(
+        self,
+        chat_uuid: uuid.UUID,
+        message_id: int,
+        user: User,
+    ) -> MessageSummary:
+        """Краткий пересказ текстового сообщения из доступного пользователю чата."""
+        message, _ = await self._get_message_for_participant(
+            chat_uuid, message_id, user.id
+        )
+        if message.deleted_at is not None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot summarize a deleted message",
+            )
+        if not message.content or not message.content.strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Message has no text to summarize",
+            )
+
+        raise HTTPException(
+            status_code=status.HTTP_501_NOT_IMPLEMENTED,
+            detail="Message summarization is not implemented yet",
+        )
+
+    async def delete_message(
+        self, chat_uuid: uuid.UUID, message_id: int, user: User
+    ) -> None:
         """Мягкое удаление: текст стирается, вложения удаляются, у всех остаётся плашка.
 
         Жёстко удалять строку нельзя: на неё могут ссылаться ответы, и тогда у собеседников
         цитата превратилась бы в битую ссылку. Пустая строка с deleted_at — самый дешёвый способ
         сохранить целостность ленты и при этом реально убрать содержимое из базы.
         """
-        message, chat = await self._get_own_message(chat_uuid, message_id, user.id, "delete")
+        message, chat = await self._get_own_message(
+            chat_uuid, message_id, user.id, "delete"
+        )
         if message.deleted_at is not None:
             # Повторное удаление — не ошибка: клиент мог не получить ответ и повторить
             return
@@ -306,8 +352,12 @@ class MessageService:
     async def notify_typing(self, chat_uuid: uuid.UUID, user: User) -> None:
         """Рассылает остальным участникам чата, что user сейчас печатает. В базу ничего не пишется."""
         chat = await self._get_chat_for_participant(chat_uuid, user.id)
-        recipient_uuids = [u for u in await self._participant_uuids(chat.id) if u != user.uuid]
-        event = WSTypingEvent(chat_id=chat_uuid, user_id=user.uuid, username=user.username)
+        recipient_uuids = [
+            u for u in await self._participant_uuids(chat.id) if u != user.uuid
+        ]
+        event = WSTypingEvent(
+            chat_id=chat_uuid, user_id=user.uuid, username=user.username
+        )
         await event_bus.broadcast(event.model_dump(mode="json"), recipient_uuids)
 
 
